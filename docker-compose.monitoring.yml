@@ -87,6 +87,36 @@ services:
     networks:
       - monitoring-network
 
+  # 운영 지표 대시보드. 서버의 /secrets/.env.monitoring 에 COMPOSE_PROFILES=metabase 가 있을 때만 뜬다.
+  # 호스트 포트를 열지 않고 cloudflared(Cloudflare Tunnel + Access)로만 접속한다.
+  metabase:
+    image: metabase/metabase:v0.64.9.3
+    profiles:
+      - metabase
+    environment:
+      JAVA_OPTS: -Xmx512m
+      JAVA_TIMEZONE: Asia/Seoul
+      MB_DB_FILE: /metabase.db/metabase.db
+    volumes:
+      - metabase-data:/metabase.db
+    mem_limit: 1280m
+    restart: unless-stopped
+    networks:
+      - monitoring-network
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    profiles:
+      - metabase
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - metabase
+    restart: unless-stopped
+    networks:
+      - monitoring-network
+
   k6:
     image: grafana/k6:2.1.0
     profiles:
@@ -138,6 +168,7 @@ volumes:
   alertmanager-data:
   loki-data:
   grafana-data:
+  metabase-data:
 
 networks:
   monitoring-network:
