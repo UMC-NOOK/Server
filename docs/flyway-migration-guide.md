@@ -79,7 +79,22 @@ CREATE VIEW analytics.user_facts AS ...;
 
 - `DROP ... CASCADE`는 사용하지 않습니다. 의존하는 view가 조용히 함께 삭제됩니다.
 - view 정의는 `analytics` view를 마지막으로 만든 마이그레이션에서 복사합니다.
-- 마이그레이션에 `GRANT`를 넣지 않습니다. 분석 계정(`metabase_ro`)은 운영 DB에만 있고, 새 view 권한은 DB의 기본 권한 설정으로 부여됩니다. 배포 후 Metabase 카드가 정상 조회되는지 확인합니다.
+- 마이그레이션에 `GRANT`를 넣지 않습니다. 분석 계정(`metabase_ro`)은 운영 DB에만 있고, 새 view 권한은 DB의 기본 권한 설정으로 부여됩니다.
+  - Flyway는 별도 계정 없이 애플리케이션 DB 계정(`spring.datasource.username`)으로 실행되므로, 기본 권한도 이 계정 기준으로 설정되어 있어야 합니다. PostgreSQL 기본 권한은 지정한 계정이 만든 객체에만 적용됩니다.
+
+    ```sql
+    ALTER DEFAULT PRIVILEGES FOR ROLE <애플리케이션 DB 계정> IN SCHEMA analytics GRANT SELECT ON TABLES TO metabase_ro;
+    ```
+
+  - 설정 확인: 아래 결과에 `<애플리케이션 DB 계정>` 행이 있고 권한에 `metabase_ro=r`이 포함되어야 합니다.
+
+    ```sql
+    SELECT pg_get_userbyid(defaclrole) AS owner, defaclacl
+    FROM pg_default_acl
+    WHERE defaclnamespace = 'analytics'::regnamespace;
+    ```
+
+  - 배포 후 `metabase_ro`로 `SELECT 1 FROM analytics.user_facts LIMIT 1;`을 실행해 권한이 유지되는지 확인합니다.
 
 ## PR 전 검증
 
