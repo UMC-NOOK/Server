@@ -45,6 +45,57 @@ touch "src/main/resources/db/migration/V$(date -u +%Y%m%d_%H%M%S)__add_library_s
 4. 애플리케이션 코드와 스키마 변경의 배포 순서를 고려해 이전 버전과의 호환성을 유지합니다.
 5. Flyway의 `out-of-order` 옵션은 활성화하지 않습니다.
 
+## analytics view가 참조하는 컬럼 변경
+
+`analytics` 스키마의 view는 Metabase 대시보드가 읽는 분석용 view입니다. view가 참조하는 컬럼은 다음과 같습니다.
+
+| 테이블 | 컬럼 |
+| --- | --- |
+| `users` | `id`, `role`, `provider`, `status`, `created_date`, `onboarding_completed_at` |
+| `library` | `library_id`, `user_id`, `reading_status`, `ended_at`, `created_date` |
+| `focuses` | `library_id`, `session_id`, `started_at`, `ended_at`, `duration_sec` |
+| `records` | `record_id`, `library_id`, `created_date` |
+
+| 변경 | 결과 | 할 일 |
+| --- | --- | --- |
+| 위 컬럼의 타입 변경, 삭제, 테이블 삭제 | 마이그레이션 실패 | 같은 마이그레이션에서 view를 `DROP` 후 다시 생성 |
+| 컬럼·테이블 이름 변경, 컬럼 추가 | 영향 없음 | 없음 |
+| 값의 의미 변경 (`role`, `reading_status` 값, `ended_at IS NULL` = 진행 중 규칙 등) | 오류 없이 지표가 틀어짐 | view SQL도 함께 수정 |
+
+view를 다시 만들 때는 다음 순서를 따릅니다.
+
+```sql
+-- 1. 의존하는 view부터 삭제 (user_facts가 focus_sessions를 참조)
+DROP VIEW analytics.user_facts;
+DROP VIEW analytics.focus_sessions;
+
+-- 2. 원래 변경
+ALTER TABLE focuses ALTER COLUMN duration_sec TYPE BIGINT;
+
+-- 3. 가장 최근 정의를 복사해 역순으로 다시 생성
+CREATE VIEW analytics.focus_sessions AS ...;
+CREATE VIEW analytics.user_facts AS ...;
+```
+
+- `DROP ... CASCADE`는 사용하지 않습니다. 의존하는 view가 조용히 함께 삭제됩니다.
+- view 정의는 `analytics` view를 마지막으로 만든 마이그레이션에서 복사합니다.
+- 마이그레이션에 `GRANT`를 넣지 않습니다. 분석 계정(`metabase_ro`)은 운영 DB에만 있고, 새 view 권한은 DB의 기본 권한 설정으로 부여됩니다.
+  - Flyway는 별도 계정 없이 애플리케이션 DB 계정(`spring.datasource.username`)으로 실행되므로, 기본 권한도 이 계정 기준으로 설정되어 있어야 합니다. PostgreSQL 기본 권한은 지정한 계정이 만든 객체에만 적용됩니다.
+
+    ```sql
+    ALTER DEFAULT PRIVILEGES FOR ROLE <애플리케이션 DB 계정> IN SCHEMA analytics GRANT SELECT ON TABLES TO metabase_ro;
+    ```
+
+  - 설정 확인: 아래 결과에 `<애플리케이션 DB 계정>` 행이 있고 권한에 `metabase_ro=r`이 포함되어야 합니다.
+
+    ```sql
+    SELECT pg_get_userbyid(defaclrole) AS owner, defaclacl
+    FROM pg_default_acl
+    WHERE defaclnamespace = 'analytics'::regnamespace;
+    ```
+
+  - 배포 후 `metabase_ro`로 `SELECT 1 FROM analytics.user_facts LIMIT 1;`을 실행해 권한이 유지되는지 확인합니다.
+
 ## PR 전 검증
 
 먼저 작업 브랜치를 대상 브랜치의 최신 상태로 갱신합니다. 그다음 대상 브랜치를 인자로 전달해 마이그레이션을 검증합니다.
