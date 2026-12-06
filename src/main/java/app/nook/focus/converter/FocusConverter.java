@@ -4,6 +4,7 @@ import app.nook.focus.domain.Focus;
 import app.nook.focus.dto.FocusResponseDto;
 import app.nook.library.util.FocusTimeUtil;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 
 public class FocusConverter {
@@ -18,25 +19,12 @@ public class FocusConverter {
         );
     }
 
-    public static FocusResponseDto.FocusEnd toFocusEndResponse(Focus focus) {
-        return new FocusResponseDto.FocusEnd(
-                focus.getId(),
-                focus.getLibrary().getBook().getId(),
-                focus.getStartedAt(),
-                focus.getEndedAt(),
-                focus.getDurationSec(),
-                FocusTimeUtil.formatFocusTime(focus.getDurationSec() == null ? 0 : focus.getDurationSec()),
-                toNullablePage(focus.getLibrary().getPage()),
-                focus.getLibrary().getFocusSec(),
-                focus.getLibrary().getReadingStatus().name()
-        );
-    }
-
     public static FocusResponseDto.FocusEnd toFocusEndResponse(
             Focus originalFocus,
             LocalDateTime startedAt,
             LocalDateTime endedAt,
-            int durationSec
+            Integer durationSec,
+            FocusResponseDto.EndOutcome outcome
     ) {
         return new FocusResponseDto.FocusEnd(
                 originalFocus.getId(),
@@ -44,10 +32,23 @@ public class FocusConverter {
                 startedAt,
                 endedAt,
                 durationSec,
-                FocusTimeUtil.formatFocusTime(durationSec),
+                durationSec == null ? null : FocusTimeUtil.formatFocusTime(durationSec),
                 toNullablePage(originalFocus.getLibrary().getPage()),
                 originalFocus.getLibrary().getFocusSec(),
-                originalFocus.getLibrary().getReadingStatus().name()
+                originalFocus.getLibrary().getReadingStatus().name(),
+                outcome
+        );
+    }
+
+    public static FocusResponseDto.ActiveFocus toActiveFocus(Focus focus, LocalDateTime now) {
+        return new FocusResponseDto.ActiveFocus(
+                focus.getId(),
+                focus.getLibrary().getBook().getId(),
+                focus.getLibrary().getBook().getTitle(),
+                focus.getLibrary().getBook().getAuthor(),
+                focus.getStartedAt(),
+                Math.max(0L, Duration.between(focus.getStartedAt(), now).getSeconds()),
+                focus.isExpiredAt(now)
         );
     }
 

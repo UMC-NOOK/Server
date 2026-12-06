@@ -4,6 +4,7 @@ import app.nook.book.domain.Book;
 import app.nook.book.repository.BookRepository;
 import app.nook.focus.domain.Focus;
 import app.nook.focus.dto.FocusRequestDto;
+import app.nook.focus.dto.FocusResponseDto;
 import app.nook.focus.exception.FocusErrorCode;
 import app.nook.focus.repository.FocusRepository;
 import app.nook.global.common.AbstractPostgresContainerTests;
@@ -19,6 +20,7 @@ import app.nook.user.repository.UserRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +31,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -38,6 +43,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -65,6 +71,9 @@ class FocusStartConcurrencyTest extends AbstractPostgresContainerTests {
 
     @Autowired
     private EntityManager entityManager;
+
+    @Autowired
+    private Clock clock;
 
     private ExecutorService executor;
     private User user;
@@ -112,6 +121,75 @@ class FocusStartConcurrencyTest extends AbstractPostgresContainerTests {
         assertThat(outcomes).containsExactlyInAnyOrder(null, FocusErrorCode.FOCUS_ALREADY_IN_PROGRESS);
         assertThat(focusRepository.findAll()).singleElement()
                 .satisfies(focus -> assertThat(focus.getEndedAt()).isNull());
+    }
+
+    @Test
+    void 만료된_포커스가_있을_때_동시_시작하면_하나만_비정상_종료하고_하나만_시작한다() throws Exception {
+        Focus expired = saveExpiredFocus();
+        forceConcurrentSaveAttempt();
+
+        List<FocusErrorCode> outcomes = runConcurrently(firstBook.getId(), secondBook.getId());
+
+        assertThat(outcomes).containsExactlyInAnyOrder(null, FocusErrorCode.FOCUS_ALREADY_IN_PROGRESS);
+        assertThat(focusRepository.findById(expired.getId())).get()
+                .satisfies(focus -> assertThat(focus.getAbandonedAt()).isNotNull());
+        assertThat(focusRepository.findInProgressIdsByUserId(user.getId())).hasSize(1);
+    }
+
+    @Test
+    void 만료된_포커스를_시작과_종료가_동시에_처리하면_한쪽_결과만_남는다() throws Exception {
+        Focus expired = saveExpiredFocus();
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<FocusErrorCode> starter = executor.submit(() ->
+                    startAfterSignal(user, secondBook.getId(), ready, start));
+            Future<FocusResponseDto.FocusEnd> ender = executor.submit(() -> {
+                ready.countDown();
+                assertTrue(start.await(5, TimeUnit.SECONDS), "동시 종료 신호를 받아야 한다");
+                return focusService.endFocus(user.getId(),
+                        new FocusRequestDto.FocusEnd(expired.getId(), null, false, null));
+            });
+            assertTrue(ready.await(5, TimeUnit.SECONDS), "두 작업자가 준비되어야 한다");
+            start.countDown();
+
+            assertThat(starter.get(10, TimeUnit.SECONDS)).isNull();
+            FocusResponseDto.EndOutcome outcome = ender.get(10, TimeUnit.SECONDS).outcome();
+            Focus reloaded = focusRepository.findById(expired.getId()).orElseThrow();
+            if (outcome == FocusResponseDto.EndOutcome.COMPLETED) {
+                assertThat(reloaded.getEndedAt()).isNotNull();
+                assertThat(reloaded.getAbandonedAt()).isNull();
+            } else {
+                assertThat(outcome).isEqualTo(FocusResponseDto.EndOutcome.ABANDONED);
+                assertThat(reloaded.getEndedAt()).isNull();
+                assertThat(reloaded.getAbandonedAt()).isNotNull();
+            }
+            assertThat(focusRepository.findInProgressIdsByUserId(user.getId())).hasSize(1);
+        } finally {
+            start.countDown();
+        }
+    }
+
+    @Test
+    void 새_포커스의_서재가_없어_실패하면_비정상_종료도_롤백한다() {
+        Focus expired = saveExpiredFocus();
+        Book notInLibrary = bookRepository.saveAndFlush(Book.builder().title("서재에 없는 책").author("저자").build());
+
+        assertThatThrownBy(() -> focusService.startFocus(user, new FocusRequestDto.FocusStart(notInLibrary.getId())))
+                .isInstanceOf(CustomException.class)
+                .extracting("errorCode")
+                .isEqualTo(FocusErrorCode.LIBRARY_NOT_FOUND);
+        assertThat(focusRepository.findById(expired.getId())).get()
+                .satisfies(focus -> assertThat(focus.getAbandonedAt()).isNull());
+    }
+
+    private Focus saveExpiredFocus() {
+        Library library = libraryRepository.findByUserIdAndBookId(user.getId(), firstBook.getId()).orElseThrow();
+        return focusRepository.saveAndFlush(Focus.builder()
+                .library(library)
+                .startedAt(LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS).minusHours(13))
+                .durationSec(0)
+                .build());
     }
 
     private void forceConcurrentSaveAttempt() {

@@ -234,7 +234,7 @@ class TimelineQueryServiceTest {
             );
 
             given(libraryRepository.findById(12L)).willReturn(Optional.of(library));
-            given(focusRepository.countByLibrary(library)).willReturn(39);
+            given(focusRepository.countByLibraryAndAbandonedAtIsNull(library)).willReturn(39);
             given(recordRepository.countByLibraryId(12L)).willReturn(1L);
             given(recordRepository.findRecentByLibraryId(eq(12L), any())).willReturn(List.of(record(9001L, library, "기록 preview")));
             given(timelineRepository.findTop5ByLibraryOrderByOccurredAtDescIdDesc(library))
@@ -268,7 +268,7 @@ class TimelineQueryServiceTest {
             );
 
             given(libraryRepository.findById(12L)).willReturn(Optional.of(library));
-            given(focusRepository.countByLibrary(library)).willReturn(39);
+            given(focusRepository.countByLibraryAndAbandonedAtIsNull(library)).willReturn(39);
             given(recordRepository.countByLibraryId(12L)).willReturn(1L);
             given(recordRepository.findRecentByLibraryId(eq(12L), any())).willReturn(List.of(
                     recordWithImages(9001L, library, "   ", null, List.of("a.png", "b.png", "c.png"))
@@ -297,7 +297,7 @@ class TimelineQueryServiceTest {
             );
 
             given(libraryRepository.findById(12L)).willReturn(Optional.of(library));
-            given(focusRepository.countByLibrary(library)).willReturn(39);
+            given(focusRepository.countByLibraryAndAbandonedAtIsNull(library)).willReturn(39);
             given(recordRepository.countByLibraryId(12L)).willReturn(5L);
             given(recordRepository.findRecentByLibraryId(eq(12L), any())).willReturn(List.of(record(6L, library, "1")));
             given(timelineRepository.findTop5ByLibraryOrderByOccurredAtDescIdDesc(library))

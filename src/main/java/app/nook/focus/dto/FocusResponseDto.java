@@ -24,7 +24,29 @@ public class FocusResponseDto {
             String durationText,
             Integer page,
             Long totalFocusSec,
-            String readingStatus
+            String readingStatus,
+            EndOutcome outcome
+    ) {}
+
+    public enum EndOutcome {
+        COMPLETED,
+        ALREADY_ENDED,
+        ABANDONED
+    }
+
+    // ApiResponse는 null result를 생략하므로 진행 중 포커스가 없을 때도 감싸서 반환한다.
+    public record ActiveFocusResponse(
+            ActiveFocus activeFocus
+    ) {}
+
+    public record ActiveFocus(
+            Long focusId,
+            Long bookId,
+            String bookTitle,
+            String author,
+            LocalDateTime startedAt,
+            Long elapsedSec,
+            Boolean expired
     ) {}
 
     public record RecentFocusItem(
