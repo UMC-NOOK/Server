@@ -104,16 +104,32 @@ public class FocusRepositoryTest extends AbstractPostgresContainerTests {
         Focus abandoned = Focus.builder().library(library).startedAt(date.atTime(11, 0)).durationSec(0).build();
         abandoned.abandon(date.atTime(23, 0));
         em.persist(abandoned);
+        // 비정상 종료만 있는 날짜·책: 필터가 빠지면 0초 집계 행이 따로 생긴다
+        Book otherBook = Book.builder().title("비정상 종료만 있는 책").author("저자").build();
+        em.persist(otherBook);
+        Library otherLibrary = Library.builder().user(user).book(otherBook).build();
+        em.persist(otherLibrary);
+        Focus abandonedOnly = Focus.builder().library(otherLibrary)
+                .startedAt(date.plusDays(1).atTime(9, 0)).durationSec(0).build();
+        abandonedOnly.abandon(date.plusDays(1).atTime(21, 0));
+        em.persist(abandonedOnly);
         em.flush();
         em.clear();
 
         // when & then
-        assertThat(focusRepository.findMonthlyFocusStats(user.getId(), date, date.plusDays(1)))
+        assertThat(focusRepository.findMonthlyFocusStats(user.getId(), date, date.plusDays(2)))
                 .singleElement()
-                .satisfies(row -> assertThat(row.getTotalSec()).isEqualTo(600L));
-        assertThat(focusRepository.findFocusTimeStats(user.getId(), date, date.plusDays(1)))
+                .satisfies(row -> {
+                    assertThat(row.getFocusDate()).isEqualTo(date);
+                    assertThat(row.getBookId()).isEqualTo(library.getBook().getId());
+                    assertThat(row.getTotalSec()).isEqualTo(600L);
+                });
+        assertThat(focusRepository.findFocusTimeStats(user.getId(), date, date.plusDays(2)))
                 .singleElement()
-                .satisfies(row -> assertThat(row.getTotalSec()).isEqualTo(600L));
+                .satisfies(row -> {
+                    assertThat(row.getFocusDate()).isEqualTo(date);
+                    assertThat(row.getTotalSec()).isEqualTo(600L);
+                });
         assertThat(focusRepository.findByLibraryWithCursorByDate(user, date, null, PageRequest.of(0, 10)).getContent())
                 .extracting(Focus::getId)
                 .containsExactly(completed.getId());
