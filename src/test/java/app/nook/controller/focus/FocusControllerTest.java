@@ -255,7 +255,8 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
                     "01:30:00",
                     72,
                     9000L,
-                    "FINISHED"
+                    "FINISHED",
+                    FocusResponseDto.EndOutcome.COMPLETED
             );
 
             given(focusService.endFocus(anyLong(), eq(request))).willReturn(response);
@@ -267,7 +268,8 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
                                     .content(objectMapper.writeValueAsString(request))
                     )
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.result.*").value(hasSize(9)))
+                    .andExpect(jsonPath("$.result.*").value(hasSize(10)))
+                    .andExpect(jsonPath("$.result.outcome").value("COMPLETED"))
                     .andExpect(jsonPath("$.result.focusId").value(100))
                     .andExpect(jsonPath("$.result.bookId").value(20))
                     .andExpect(jsonPath("$.result.startedAt").value("2026-08-01T23:00:00"))
@@ -291,7 +293,8 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
                                             fieldWithPath("result.durationText").description("전체 종료 작업의 집중 시간(HH:mm:ss)"),
                                             fieldWithPath("result.page").type(NUMBER).optional().description("작업 완료 후 최종 서재의 현재까지 읽은 페이지 (없으면 null)"),
                                             fieldWithPath("result.totalFocusSec").description("작업 완료 후 최종 서재의 누적 포커스 시간(초)"),
-                                            fieldWithPath("result.readingStatus").description("작업 완료 후 최종 서재의 독서 상태")
+                                            fieldWithPath("result.readingStatus").description("작업 완료 후 최종 서재의 독서 상태"),
+                                            fieldWithPath("result.outcome").description("종료 결과. `COMPLETED`(이번 요청으로 종료), `ALREADY_ENDED`(이미 종료됨, 변경 없음), `ABANDONED`(12시간 방치로 기록 없이 닫힘, 변경 없음)")
                                     )
                             )
                     ));
@@ -311,7 +314,8 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
                     "01:30:00",
                     null,
                     9000L,
-                    "READING"
+                    "READING",
+                    FocusResponseDto.EndOutcome.COMPLETED
             );
             given(focusService.endFocus(anyLong(), eq(request))).willReturn(response);
 
@@ -327,13 +331,16 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
 
         @Test
         @WithCustomUser
-        @DisplayName("이미 종료되었으면 FOCUS-003 충돌 응답을 반환한다")
-        void rejectsAlreadyEnded() throws Exception {
-            FocusRequestDto.FocusEnd request = new FocusRequestDto.FocusEnd(100L, 72, true, 5400);
-
-            willThrow(new CustomException(FocusErrorCode.FOCUS_ALREADY_ENDED))
-                    .given(focusService)
-                    .endFocus(anyLong(), eq(request));
+        @DisplayName("이미 종료된 포커스는 같은 세션 합계를 ALREADY_ENDED로 반환한다")
+        void alreadyEnded() throws Exception {
+            FocusRequestDto.FocusEnd request = new FocusRequestDto.FocusEnd(101L, 72, true, 5400);
+            given(focusService.endFocus(anyLong(), eq(request))).willReturn(new FocusResponseDto.FocusEnd(
+                    101L, 20L,
+                    LocalDateTime.of(2026, 8, 1, 23, 0, 0),
+                    LocalDateTime.of(2026, 8, 2, 0, 30, 0),
+                    5400, "01:30:00", 50, 9000L, "READING",
+                    FocusResponseDto.EndOutcome.ALREADY_ENDED
+            ));
 
             mockMvc.perform(
                             post("/api/v1/focuses/end")
@@ -341,21 +348,36 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
                                     .contentType(MediaType.APPLICATION_JSON)
                                     .content(objectMapper.writeValueAsString(request))
                     )
-                    .andExpect(status().isConflict())
-                    .andExpect(jsonPath("$.isSuccess").value(false))
-                    .andExpect(jsonPath("$.code").value("FOCUS-003"))
-                    .andExpect(jsonPath("$.message").value("이미 종료된 포커스입니다."))
-                    .andExpect(jsonPath("$.result").doesNotExist())
-                    .andDo(documentWithAuth(
-                            "focus-controller-test/포커스_종료_실패_이미_종료됨",
-                            requestFields(
-                                    fieldWithPath("focusId").description("종료할 포커스 ID"),
-                                    fieldWithPath("page").type(NUMBER).optional().description("현재까지 읽은 페이지 (미전달 가능, 없으면 null)"),
-                                    fieldWithPath("isFinished").description("완독 여부"),
-                                    fieldWithPath("durationSec").type(NUMBER).optional().description("클라이언트 타이머 기준 집중 시간(초, 0 이상). 미전달 시 서버 시각 기준으로 계산하며, 서버 경과 시간을 넘으면 경과 시간으로 보정")
-                            ),
-                            responseFields(ApiResponseSnippet.failureResponseFields())
-                    ));
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.result.outcome").value("ALREADY_ENDED"))
+                    .andExpect(jsonPath("$.result.durationSec").value(5400))
+                    .andDo(documentWithAuth("focus-controller-test/포커스_종료_이미_종료됨"));
+        }
+
+        @Test
+        @WithCustomUser
+        @DisplayName("비정상 종료된 포커스는 ABANDONED와 null 종료 정보를 반환한다")
+        void abandoned() throws Exception {
+            FocusRequestDto.FocusEnd request = new FocusRequestDto.FocusEnd(100L, 72, false, null);
+            given(focusService.endFocus(anyLong(), eq(request))).willReturn(new FocusResponseDto.FocusEnd(
+                    100L, 20L,
+                    LocalDateTime.of(2026, 8, 1, 10, 0, 0),
+                    null, null, null, 50, 9000L, "READING",
+                    FocusResponseDto.EndOutcome.ABANDONED
+            ));
+
+            mockMvc.perform(
+                            post("/api/v1/focuses/end")
+                                    .header(AUTH_HEADER, AUTH_TOKEN)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(objectMapper.writeValueAsString(request))
+                    )
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.result.outcome").value("ABANDONED"))
+                    .andExpect(jsonPath("$.result.endedAt").doesNotExist())
+                    .andExpect(jsonPath("$.result.durationSec").doesNotExist())
+                    .andExpect(jsonPath("$.result.durationText").doesNotExist())
+                    .andDo(documentWithAuth("focus-controller-test/포커스_종료_비정상_종료됨"));
         }
 
         @Test
@@ -383,6 +405,56 @@ class FocusControllerTest extends AbstractWebMvcRestDocsTests {
             }
         }
 
+    }
+
+    @Nested
+    @DisplayName("진행 중 포커스 조회")
+    class GetActiveFocus {
+
+        @Test
+        @WithCustomUser
+        @DisplayName("성공")
+        void 성공() throws Exception {
+            given(focusQueryService.getActiveFocus(any(User.class))).willReturn(
+                    new FocusResponseDto.ActiveFocusResponse(new FocusResponseDto.ActiveFocus(
+                            100L, 20L, "첫사랑의 침공", "권혁일",
+                            LocalDateTime.of(2026, 8, 1, 10, 0, 0), 3600L, false
+                    )));
+
+            mockMvc.perform(get("/api/v1/focuses/active").header(AUTH_HEADER, AUTH_TOKEN))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.result.activeFocus.focusId").value(100))
+                    .andExpect(jsonPath("$.result.activeFocus.expired").value(false))
+                    .andDo(documentWithAuth(
+                            "focus-controller-test/진행중_포커스_조회_성공",
+                            responseFields(
+                                    ApiResponseSnippet.withResult(
+                                            fieldWithPath("result.activeFocus").type(OBJECT).optional().description("진행 중인 포커스. 없으면 null"),
+                                            fieldWithPath("result.activeFocus.focusId").description("포커스 ID"),
+                                            fieldWithPath("result.activeFocus.bookId").description("책 ID"),
+                                            fieldWithPath("result.activeFocus.bookTitle").description("책 제목"),
+                                            fieldWithPath("result.activeFocus.author").description("저자"),
+                                            fieldWithPath("result.activeFocus.startedAt").description("포커스 시작 시각"),
+                                            fieldWithPath("result.activeFocus.elapsedSec").description("서버 시각 기준 시작 후 경과 시간(초, 0 이상). 클라이언트 일시정지는 반영하지 않음"),
+                                            fieldWithPath("result.activeFocus.expired").description("시작 후 12시간이 지났는지 여부. 종료됐다는 뜻은 아님")
+                                    )
+                            )
+                    ));
+        }
+
+        @Test
+        @WithCustomUser
+        @DisplayName("진행 중 포커스가 없으면 activeFocus를 null로 반환한다")
+        void 없음() throws Exception {
+            given(focusQueryService.getActiveFocus(any(User.class)))
+                    .willReturn(new FocusResponseDto.ActiveFocusResponse(null));
+
+            mockMvc.perform(get("/api/v1/focuses/active").header(AUTH_HEADER, AUTH_TOKEN))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.result").exists())
+                    .andExpect(jsonPath("$.result.activeFocus").isEmpty())
+                    .andDo(documentWithAuth("focus-controller-test/진행중_포커스_조회_없음"));
+        }
     }
 
     @Nested

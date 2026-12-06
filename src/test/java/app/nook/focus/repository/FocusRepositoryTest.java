@@ -8,6 +8,7 @@ import app.nook.focus.repository.dto.MonthlyFocusStatsDto;
 import app.nook.library.domain.Library;
 import app.nook.user.domain.User;
 import app.nook.user.domain.enums.UserRole;
+import jakarta.persistence.PersistenceException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +29,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DataJpaTest
 @ActiveProfiles("test")
@@ -43,91 +45,98 @@ public class FocusRepositoryTest extends AbstractPostgresContainerTests {
     private TestEntityManager em;
 
     @Test
-    @DisplayName("유저의 진행 중인 포커스를 조회한다")
-    void findByLibraryUserIdAndEndedAtIsNull_성공() {
+    @DisplayName("진행 중 조회는 종료·비정상 종료·다른 유저 포커스를 제외한다")
+    void findInProgress_진행중만조회() {
         // given
-        User user = User.builder()
-                .email("test1@example.com")
-                .nickName("테스터1")
-                .provider("google")
-                .providerId("provider-id-1")
-                .role(UserRole.USER)
-                .build();
-        em.persist(user);
-
-        Book book = Book.builder()
-                .title("첫사랑의 침공")
-                .author("권혁일")
-                .build();
-        em.persist(book);
-
-        Library library = Library.builder()
-                .user(user)
-                .book(book)
-                .build();
-        em.persist(library);
-
-        Focus focus = Focus.builder()
-                .library(library)
-                .startedAt(LocalDateTime.of(2026, 3, 22, 14, 0, 0))
-                .endedAt(null)
-                .durationSec(0)
-                .build();
-        em.persist(focus);
-
+        Library library = persistLibrary("in-progress");
+        Library otherLibrary = persistLibrary("in-progress-other");
+        LocalDateTime startedAt = LocalDateTime.of(2026, 3, 22, 14, 0, 0);
+        em.persist(Focus.builder().library(library).startedAt(startedAt)
+                .endedAt(startedAt.plusMinutes(30)).durationSec(1800).build());
+        Focus abandoned = Focus.builder().library(library).startedAt(startedAt).durationSec(0).build();
+        abandoned.abandon(startedAt.plusHours(12));
+        em.persist(abandoned);
+        Focus inProgress = Focus.builder().library(library).startedAt(startedAt.plusHours(13)).durationSec(0).build();
+        em.persist(inProgress);
+        em.persist(Focus.builder().library(otherLibrary).startedAt(startedAt).durationSec(0).build());
         em.flush();
         em.clear();
 
         // when
-        Optional<Focus> result = focusRepository.findByLibraryUserIdAndEndedAtIsNull(user.getId());
+        List<Long> ids = focusRepository.findInProgressIdsByUserId(library.getUser().getId());
+        List<Focus> focuses = focusRepository.findInProgressByUserId(library.getUser().getId());
 
         // then
-        assertThat(result).isPresent();
-        assertThat(result.get().getLibrary().getUser().getId()).isEqualTo(user.getId());
-        assertThat(result.get().getEndedAt()).isNull();
+        assertThat(ids).containsExactly(inProgress.getId());
+        assertThat(focuses).singleElement().satisfies(focus -> {
+            assertThat(focus.getId()).isEqualTo(inProgress.getId());
+            assertThat(focus.getLibrary().getBook().getTitle()).isEqualTo("책-in-progress");
+        });
     }
 
     @Test
-    @DisplayName("유저의 진행 중인 포커스가 없으면 빈 Optional을 반환한다")
-    void findByLibraryUserIdAndEndedAtIsNull_없음() {
-        // given
-        User user = User.builder()
-                .email("test2@example.com")
-                .nickName("테스터2")
-                .provider("google")
-                .providerId("provider-id-2")
-                .role(UserRole.USER)
-                .build();
-        em.persist(user);
-
-        Book book = Book.builder()
-                .title("행복할 거야 이래도 되나 싶을 정도로")
-                .author("일홍")
-                .build();
-        em.persist(book);
-
-        Library library = Library.builder()
-                .user(user)
-                .book(book)
-                .build();
-        em.persist(library);
-
-        Focus endedFocus = Focus.builder()
-                .library(library)
-                .startedAt(LocalDateTime.of(2026, 3, 22, 14, 0, 0))
-                .endedAt(LocalDateTime.of(2026, 3, 22, 14, 30, 0))
+    @DisplayName("ended_at과 abandoned_at을 함께 저장하면 CHECK 제약으로 실패한다")
+    void endedAndAbandoned_동시저장실패() {
+        Library library = persistLibrary("check");
+        Focus focus = Focus.builder().library(library)
+                .startedAt(LocalDateTime.of(2026, 3, 22, 14, 0))
+                .endedAt(LocalDateTime.of(2026, 3, 22, 14, 30))
                 .durationSec(1800)
                 .build();
-        em.persist(endedFocus);
+        focus.abandon(LocalDateTime.of(2026, 3, 23, 2, 0));
 
+        // IDENTITY 전략이라 persist 시점에 insert가 실행된다.
+        assertThatThrownBy(() -> em.persistAndFlush(focus))
+                .isInstanceOf(PersistenceException.class)
+                .hasStackTraceContaining("ck_focuses_ended_or_abandoned");
+    }
+
+    @Test
+    @DisplayName("통계·날짜별·최근 책·횟수 조회는 비정상 종료 포커스를 제외한다")
+    void 비정상종료_조회제외() {
+        // given
+        Library library = persistLibrary("exclude");
+        User user = library.getUser();
+        LocalDate date = LocalDate.of(2026, 8, 10);
+        Focus completed = Focus.builder().library(library).startedAt(date.atTime(10, 0))
+                .endedAt(date.atTime(10, 10)).durationSec(600).build();
+        em.persist(completed);
+        Focus abandoned = Focus.builder().library(library).startedAt(date.atTime(11, 0)).durationSec(0).build();
+        abandoned.abandon(date.atTime(23, 0));
+        em.persist(abandoned);
         em.flush();
         em.clear();
 
-        // when
-        Optional<Focus> result = focusRepository.findByLibraryUserIdAndEndedAtIsNull(user.getId());
+        // when & then
+        assertThat(focusRepository.findMonthlyFocusStats(user.getId(), date, date.plusDays(1)))
+                .singleElement()
+                .satisfies(row -> assertThat(row.getTotalSec()).isEqualTo(600L));
+        assertThat(focusRepository.findFocusTimeStats(user.getId(), date, date.plusDays(1)))
+                .singleElement()
+                .satisfies(row -> assertThat(row.getTotalSec()).isEqualTo(600L));
+        assertThat(focusRepository.findByLibraryWithCursorByDate(user, date, null, PageRequest.of(0, 10)).getContent())
+                .extracting(Focus::getId)
+                .containsExactly(completed.getId());
+        assertThat(focusRepository.findRecentDistinctBooksByUser(user, PageRequest.of(0, 10)))
+                .extracting(Focus::getId)
+                .containsExactly(completed.getId());
+        assertThat(focusRepository.countByLibraryAndAbandonedAtIsNull(library)).isEqualTo(1);
+    }
 
-        // then
-        assertThat(result).isEmpty();
+    private Library persistLibrary(String key) {
+        User user = User.builder()
+                .email(key + "@example.com")
+                .nickName("테스터-" + key)
+                .provider("google")
+                .providerId("provider-" + key)
+                .role(UserRole.USER)
+                .build();
+        em.persist(user);
+        Book book = Book.builder().title("책-" + key).author("저자").build();
+        em.persist(book);
+        Library library = Library.builder().user(user).book(book).build();
+        em.persist(library);
+        return library;
     }
 
     @Test
