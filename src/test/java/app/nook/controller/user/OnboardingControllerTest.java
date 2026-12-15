@@ -79,7 +79,7 @@ public class OnboardingControllerTest extends AbstractWebMvcRestDocsTests {
                 .andDo(documentWithAuth(
                         "{class-name}/{method-name}",
                         requestFields(
-                                fieldWithPath("goal").description("독서 목표 권수 (1~300)"),
+                                fieldWithPath("goal").description("독서 목표 권수 (1~9999)"),
                                 fieldWithPath("nickname").description("닉네임 (공백 포함 1~10자, 영문·숫자·한글·공백만 허용, 앞뒤 공백 불가)"),
                                 fieldWithPath("categories").description("선호 카테고리 (1~2개)"),
                                 fieldWithPath("profileImageKey").description("프로필 이미지 key").optional()
@@ -101,7 +101,7 @@ public class OnboardingControllerTest extends AbstractWebMvcRestDocsTests {
         mockMvc.perform(post("/api/v1/users/me/onboarding/complete")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "goal", 301,
+                                "goal", 10000,
                                 "nickname", "nick01",
                                 "categories", List.of("에세이")
                         )))
@@ -186,7 +186,7 @@ public class OnboardingControllerTest extends AbstractWebMvcRestDocsTests {
                 .andDo(documentWithAuth(
                         "{class-name}/{method-name}",
                         requestFields(
-                                fieldWithPath("goal").description("수정할 목표 권수 (1~300)")
+                                fieldWithPath("goal").description("수정할 목표 권수 (1~9999)")
                         ),
                         responseFields(
                                 ApiResponseSnippet.withResult(
@@ -205,6 +205,38 @@ public class OnboardingControllerTest extends AbstractWebMvcRestDocsTests {
                         .content(objectMapper.writeValueAsString(Map.of("goal", 0)))
                         .header(AUTH_HEADER, AUTH_TOKEN))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @WithCustomUser
+    @DisplayName("독서 목표 수정 실패 - goal 범위 초과")
+    void 독서목표_수정_실패_goal범위초과() throws Exception {
+        mockMvc.perform(patch("/api/v1/users/me/onboarding/goal")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("goal", 10000)))
+                        .header(AUTH_HEADER, AUTH_TOKEN))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @WithCustomUser
+    @DisplayName("온보딩 완료와 독서 목표 수정은 최댓값 9999를 허용한다")
+    void 독서목표_최댓값_허용() throws Exception {
+        mockMvc.perform(post("/api/v1/users/me/onboarding/complete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "goal", 9999,
+                                "nickname", "nick01",
+                                "categories", List.of("에세이")
+                        )))
+                        .header(AUTH_HEADER, AUTH_TOKEN))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(patch("/api/v1/users/me/onboarding/goal")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("goal", 9999)))
+                        .header(AUTH_HEADER, AUTH_TOKEN))
+                .andExpect(status().isOk());
     }
 
     @Test
