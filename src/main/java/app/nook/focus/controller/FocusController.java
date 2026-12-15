@@ -55,6 +55,11 @@ public class FocusController {
         return ApiResponse.onSuccess(null, SuccessCode.OK);
     }
 
+    @GetMapping("/active")
+    public ApiResponse<FocusResponseDto.ActiveFocusResponse> getActiveFocus(@CurrentUser User user) {
+        return ApiResponse.onSuccess(focusQueryService.getActiveFocus(user), SuccessCode.OK);
+    }
+
     @GetMapping("/recent")
     public ApiResponse<CursorResponse<FocusResponseDto.RecentFocusItem, Long>> getRecentFocuses(
             @CurrentUser User user,

@@ -51,17 +51,18 @@ public class FocusService {
         userRepository.findByIdForUpdate(user.getId())
                 .orElseThrow(() -> new CustomException(AuthErrorCode.USER_NOT_FOUND));
 
-        // 1. 이미 진행 중인 포커스가 있는지 확인
-        focusRepository.findByLibraryUserIdAndEndedAtIsNull(user.getId())
-                .ifPresent(focus -> {
-                    throw new CustomException(FocusErrorCode.FOCUS_ALREADY_IN_PROGRESS);
-                });
+        LocalDateTime startedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
+
+        // 1. 진행 중인 포커스가 12시간 미만이면 거절하고, 이상이면 기록 없이 닫는다
+        List<Long> inProgressIds = focusRepository.findInProgressIdsByUserId(user.getId());
+        if (!inProgressIds.isEmpty()) {
+            abandonIfExpired(user.getId(), inProgressIds.get(0), startedAt);
+        }
 
         // 2. 내 서재 책인지 확인
         Library library = libraryRepository.findByUserIdAndBookId(user.getId(), request.bookId())
                 .orElseThrow(() -> new CustomException(FocusErrorCode.LIBRARY_NOT_FOUND));
 
-        LocalDateTime startedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
         Focus focus = Focus.builder()
                 .library(library)
                 .startedAt(startedAt)
@@ -77,6 +78,20 @@ public class FocusService {
         }
 
         return FocusConverter.toFocusStartResponse(savedFocus);
+    }
+
+    private void abandonIfExpired(Long userId, Long focusId, LocalDateTime now) {
+        // end와 같은 서재 → 포커스 순서로 잠근 뒤 상태를 다시 확인한다.
+        Focus focus = getOwnedFocusForUpdate(userId, focusId);
+        if (!focus.isInProgress()) {
+            return;
+        }
+        if (!focus.isExpiredAt(now)) {
+            throw new CustomException(FocusErrorCode.FOCUS_ALREADY_IN_PROGRESS);
+        }
+        focus.abandon(now);
+        eventPublisher.publishEvent(LibraryCacheInvalidateEvent.monthly(
+                userId, Set.of(YearMonth.from(focus.getStartedAt()))));
     }
 
     public void deleteFocus(Long userId, Long focusId) {
@@ -112,8 +127,20 @@ public class FocusService {
 
         Focus focus = getOwnedFocusForUpdate(userId, request.focusId());
 
+        if (focus.getAbandonedAt() != null) {
+            return FocusConverter.toFocusEndResponse(
+                    focus, focus.getStartedAt(), null, null, FocusResponseDto.EndOutcome.ABANDONED);
+        }
         if (focus.getEndedAt() != null) {
-            throw new CustomException(FocusErrorCode.FOCUS_ALREADY_ENDED);
+            List<Focus> session = focusRepository.findByLibraryAndSessionIdOrderByIdAsc(
+                    focus.getLibrary(), focus.getSessionId());
+            return FocusConverter.toFocusEndResponse(
+                    focus,
+                    session.get(0).getStartedAt(),
+                    session.get(session.size() - 1).getEndedAt(),
+                    session.stream().mapToInt(Focus::getDurationSec).sum(),
+                    FocusResponseDto.EndOutcome.ALREADY_ENDED
+            );
         }
 
         LocalDateTime endedAt = resolveEndedAt(focus.getStartedAt(), request.durationSec());
@@ -192,7 +219,8 @@ public class FocusService {
                 focus,
                 normalizedStartedAt,
                 normalizedEndedAt,
-                totalDurationSec
+                totalDurationSec,
+                FocusResponseDto.EndOutcome.COMPLETED
         );
     }
 

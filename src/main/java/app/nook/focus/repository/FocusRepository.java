@@ -25,7 +25,30 @@ public interface FocusRepository extends JpaRepository<Focus, Long>, FocusReposi
         order by f.id desc
     """)
     List<Focus> findRecentByUser(@Param("user") User user, Pageable pageable);
-    Optional<Focus> findByLibraryUserIdAndEndedAtIsNull(Long userId);
+
+    // 시작 시 잠금 전에 엔티티를 영속성 컨텍스트에 올리지 않도록 ID만 조회한다.
+    @Query("""
+        select f.id
+        from Focus f
+        where f.library.user.id = :userId
+          and f.endedAt is null
+          and f.abandonedAt is null
+        order by f.id desc
+    """)
+    List<Long> findInProgressIdsByUserId(@Param("userId") Long userId);
+
+    @Query("""
+        select f
+        from Focus f
+        join fetch f.library l
+        join fetch l.book
+        where l.user.id = :userId
+          and f.endedAt is null
+          and f.abandonedAt is null
+        order by f.id desc
+    """)
+    List<Focus> findInProgressByUserId(@Param("userId") Long userId);
+
     Optional<Focus> findByIdAndLibraryUserId(Long focusId, Long userId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -46,5 +69,5 @@ public interface FocusRepository extends JpaRepository<Focus, Long>, FocusReposi
 
     List<Focus> findByLibraryAndSessionIdOrderByIdAsc(Library library, UUID sessionId);
 
-    int countByLibrary(Library library);
+    int countByLibraryAndAbandonedAtIsNull(Library library);
 }

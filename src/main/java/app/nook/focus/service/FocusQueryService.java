@@ -20,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +59,16 @@ public class FocusQueryService {
                 .toList();
 
         return CursorResponse.of(items, nextCursor, slice.hasNext());
+    }
+
+    public FocusResponseDto.ActiveFocusResponse getActiveFocus(User user) {
+        LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
+        return new FocusResponseDto.ActiveFocusResponse(
+                focusRepository.findInProgressByUserId(user.getId()).stream()
+                        .findFirst()
+                        .map(focus -> FocusConverter.toActiveFocus(focus, now))
+                        .orElse(null)
+        );
     }
 
     public FocusResponseDto.HomeResponse getFocusHome(

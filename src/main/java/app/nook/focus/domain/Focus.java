@@ -28,6 +28,8 @@ import java.util.UUID;
 )
 public class Focus extends BaseEntity {
 
+    public static final Duration EXPIRE_AFTER = Duration.ofHours(12);
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "focus_id")
@@ -61,6 +63,10 @@ public class Focus extends BaseEntity {
 
     @Column(name = "ended_time")
     private LocalTime endedTime;
+
+    // 12시간 넘게 방치돼 다음 시작 때 기록 없이 닫힌 시각. ended_at과 동시에 값을 갖지 않는다.
+    @Column(name = "abandoned_at")
+    private LocalDateTime abandonedAt;
 
     @Builder
     public Focus(
@@ -101,5 +107,17 @@ public class Focus extends BaseEntity {
         this.endedTime = endedAt.toLocalTime();
         this.durationSec = Math.toIntExact(Duration.between(startedAt, endedAt).getSeconds());
         this.endPage = endPage;
+    }
+
+    public boolean isInProgress() {
+        return endedAt == null && abandonedAt == null;
+    }
+
+    public boolean isExpiredAt(LocalDateTime now) {
+        return !startedAt.plus(EXPIRE_AFTER).isAfter(now);
+    }
+
+    public void abandon(LocalDateTime abandonedAt) {
+        this.abandonedAt = abandonedAt;
     }
 }
