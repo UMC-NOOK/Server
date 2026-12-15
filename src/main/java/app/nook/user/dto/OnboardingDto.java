@@ -12,7 +12,7 @@ public class OnboardingDto {
     @Getter
     @Setter
     public static class CompleteRequest {
-        @Min(1) @Max(300)
+        @Min(1) @Max(9999)
         private short goal;
 
         @NotNull(message = NickName.EMPTY_MESSAGE) @NickName
@@ -37,7 +37,7 @@ public class OnboardingDto {
     ) {}
 
     public record GoalUpdateRequest(
-            @Min(1) @Max(300) short goal
+            @Min(1) @Max(9999) short goal
     ) {}
 
     public record GoalUpdateResponse(
