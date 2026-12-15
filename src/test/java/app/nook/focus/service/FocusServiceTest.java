@@ -101,7 +101,7 @@ class FocusServiceTest {
             LocalDateTime now = LocalDateTime.of(2026, 8, 1, 23, 59, 59, 987_000_000);
             FocusService service = serviceAt(now);
             FocusRequestDto.FocusStart request = new FocusRequestDto.FocusStart(library.getBook().getId());
-            given(focusRepository.findByLibraryUserIdAndEndedAtIsNull(user.getId())).willReturn(Optional.empty());
+            given(focusRepository.findInProgressIdsByUserId(user.getId())).willReturn(List.of());
             given(libraryRepository.findByUserIdAndBookId(user.getId(), library.getBook().getId()))
                     .willReturn(Optional.of(library));
             given(focusRepository.save(any(Focus.class))).willAnswer(invocation -> {
@@ -114,7 +114,7 @@ class FocusServiceTest {
 
             InOrder inOrder = inOrder(userRepository, focusRepository);
             inOrder.verify(userRepository).findByIdForUpdate(user.getId());
-            inOrder.verify(focusRepository).findByLibraryUserIdAndEndedAtIsNull(user.getId());
+            inOrder.verify(focusRepository).findInProgressIdsByUserId(user.getId());
             inOrder.verify(focusRepository).save(any(Focus.class));
 
             assertThat(result.focusId()).isEqualTo(101L);
@@ -148,17 +148,69 @@ class FocusServiceTest {
         }
 
         @Test
-        @DisplayName("이미 진행 중인 포커스가 있으면 거절한다")
+        @DisplayName("12시간 미만 진행 중인 포커스가 있으면 거절한다")
         void rejectsExistingActiveFocus() {
             Focus active = activeFocus(LocalDateTime.of(2026, 8, 1, 10, 0));
-            given(focusRepository.findByLibraryUserIdAndEndedAtIsNull(user.getId())).willReturn(Optional.of(active));
+            given(focusRepository.findInProgressIdsByUserId(user.getId())).willReturn(List.of(active.getId()));
+            stubOwnedFocus(active);
 
-            assertThatThrownBy(() -> serviceAt(LocalDateTime.of(2026, 8, 1, 11, 0))
+            assertThatThrownBy(() -> serviceAt(LocalDateTime.of(2026, 8, 1, 21, 59, 59))
                     .startFocus(user, new FocusRequestDto.FocusStart(library.getBook().getId())))
                     .isInstanceOf(CustomException.class)
                     .extracting("errorCode")
                     .isEqualTo(FocusErrorCode.FOCUS_ALREADY_IN_PROGRESS);
+            assertThat(active.getAbandonedAt()).isNull();
             verify(focusRepository, never()).save(any(Focus.class));
+            verifyNoInteractions(eventPublisher);
+        }
+
+        @Test
+        @DisplayName("12시간 이상 진행 중인 포커스는 서재·포커스를 잠근 뒤 비정상 종료하고 새로 시작한다")
+        void abandonsExpiredFocusAndStarts() {
+            LocalDateTime now = LocalDateTime.of(2026, 8, 1, 22, 0);
+            Focus expired = activeFocus(LocalDateTime.of(2026, 8, 1, 10, 0));
+            given(focusRepository.findInProgressIdsByUserId(user.getId())).willReturn(List.of(expired.getId()));
+            stubOwnedFocus(expired);
+            given(libraryRepository.findByUserIdAndBookId(user.getId(), library.getBook().getId()))
+                    .willReturn(Optional.of(library));
+            given(focusRepository.save(any(Focus.class))).willAnswer(invocation -> {
+                Focus saved = invocation.getArgument(0);
+                ReflectionTestUtils.setField(saved, "id", 101L);
+                return saved;
+            });
+
+            FocusResponseDto.FocusStart result = serviceAt(now)
+                    .startFocus(user, new FocusRequestDto.FocusStart(library.getBook().getId()));
+
+            InOrder inOrder = inOrder(userRepository, libraryRepository, focusRepository);
+            inOrder.verify(userRepository).findByIdForUpdate(user.getId());
+            inOrder.verify(libraryRepository).findByIdAndUserIdForUpdate(library.getId(), user.getId());
+            inOrder.verify(focusRepository).findByIdAndLibraryUserIdForUpdate(expired.getId(), user.getId());
+            inOrder.verify(focusRepository).save(any(Focus.class));
+            assertThat(result.focusId()).isEqualTo(101L);
+            assertThat(expired.getAbandonedAt()).isEqualTo(now);
+            assertThat(expired.getEndedAt()).isNull();
+            assertThat(expired.getDurationSec()).isZero();
+            assertThat(library.getFocusSec()).isZero();
+            verifyMonthlyEvent(Set.of(YearMonth.of(2026, 8)), false);
+        }
+
+        @Test
+        @DisplayName("잠금 후 다시 보니 이미 종료된 후보는 건드리지 않고 시작한다")
+        void skipsCandidateEndedBeforeLock() {
+            Focus completed = FocusFixture.completedFocus(library);
+            given(focusRepository.findInProgressIdsByUserId(user.getId())).willReturn(List.of(completed.getId()));
+            stubOwnedFocus(completed);
+            given(libraryRepository.findByUserIdAndBookId(user.getId(), library.getBook().getId()))
+                    .willReturn(Optional.of(library));
+            given(focusRepository.save(any(Focus.class))).willAnswer(invocation -> invocation.getArgument(0));
+
+            serviceAt(LocalDateTime.of(2026, 8, 1, 22, 0))
+                    .startFocus(user, new FocusRequestDto.FocusStart(library.getBook().getId()));
+
+            assertThat(completed.getAbandonedAt()).isNull();
+            verify(focusRepository).save(any(Focus.class));
+            verifyNoInteractions(eventPublisher);
         }
 
         @Test
@@ -177,7 +229,7 @@ class FocusServiceTest {
         @Test
         @DisplayName("소유한 서재가 없으면 거절한다")
         void rejectsMissingLibrary() {
-            given(focusRepository.findByLibraryUserIdAndEndedAtIsNull(user.getId())).willReturn(Optional.empty());
+            given(focusRepository.findInProgressIdsByUserId(user.getId())).willReturn(List.of());
             given(libraryRepository.findByUserIdAndBookId(user.getId(), library.getBook().getId()))
                     .willReturn(Optional.empty());
 
@@ -408,18 +460,75 @@ class FocusServiceTest {
         }
 
         @Test
-        @DisplayName("이미 종료된 포커스는 추가 저장 없이 거절한다")
-        void rejectsAlreadyEndedFocus() {
-            Focus completed = FocusFixture.completedFocus(library);
-            stubOwnedFocus(completed);
+        @DisplayName("이미 종료된 포커스는 변경 없이 같은 세션 합계를 ALREADY_ENDED로 반환한다")
+        void returnsAlreadyEndedSessionAggregate() {
+            Focus first = Focus.builder()
+                    .library(library)
+                    .startedAt(LocalDateTime.of(2026, 7, 31, 23, 0))
+                    .endedAt(LocalDateTime.of(2026, 8, 1, 0, 0))
+                    .durationSec(3_600)
+                    .build();
+            ReflectionTestUtils.setField(first, "id", 100L);
+            Focus second = Focus.builder()
+                    .library(library)
+                    .sessionId(first.getSessionId())
+                    .startedAt(LocalDateTime.of(2026, 8, 1, 0, 0))
+                    .endedAt(LocalDateTime.of(2026, 8, 1, 0, 30))
+                    .durationSec(1_800)
+                    .build();
+            ReflectionTestUtils.setField(second, "id", 101L);
+            ReflectionTestUtils.setField(library, "page", 50);
+            stubOwnedFocus(second);
+            given(focusRepository.findByLibraryAndSessionIdOrderByIdAsc(library, first.getSessionId()))
+                    .willReturn(List.of(first, second));
 
-            assertThatThrownBy(() -> serviceAt(LocalDateTime.of(2026, 8, 1, 11, 0))
-                    .endFocus(user.getId(), new FocusRequestDto.FocusEnd(completed.getId(), 10, false, null)))
-                    .isInstanceOf(CustomException.class)
-                    .extracting("errorCode")
-                    .isEqualTo(FocusErrorCode.FOCUS_ALREADY_ENDED);
+            FocusResponseDto.FocusEnd result = serviceAt(LocalDateTime.of(2026, 8, 1, 11, 0))
+                    .endFocus(user.getId(), new FocusRequestDto.FocusEnd(101L, 99, true, 10));
+
+            assertThat(result.outcome()).isEqualTo(FocusResponseDto.EndOutcome.ALREADY_ENDED);
+            assertThat(result.focusId()).isEqualTo(101L);
+            assertThat(result.startedAt()).isEqualTo(LocalDateTime.of(2026, 7, 31, 23, 0));
+            assertThat(result.endedAt()).isEqualTo(LocalDateTime.of(2026, 8, 1, 0, 30));
+            assertThat(result.durationSec()).isEqualTo(5_400);
+            assertThat(result.durationText()).isEqualTo("01:30:00");
+            assertThat(result.page()).isEqualTo(50);
+            assertThat(result.readingStatus()).isEqualTo(library.getReadingStatus().name());
             verify(focusRepository, never()).saveAllAndFlush(any());
-            verifyNoInteractions(eventPublisher);
+            verifyNoInteractions(eventPublisher, timelineCommandService);
+        }
+
+        @Test
+        @DisplayName("비정상 종료된 포커스는 변경 없이 ABANDONED와 null 종료 정보를 반환한다")
+        void returnsAbandonedWithoutChanges() {
+            Focus abandoned = activeFocus(LocalDateTime.of(2026, 8, 1, 10, 0));
+            abandoned.abandon(LocalDateTime.of(2026, 8, 1, 23, 0));
+            stubOwnedFocus(abandoned);
+
+            FocusResponseDto.FocusEnd result = serviceAt(LocalDateTime.of(2026, 8, 2, 11, 0))
+                    .endFocus(user.getId(), new FocusRequestDto.FocusEnd(abandoned.getId(), 10, true, null));
+
+            assertThat(result.outcome()).isEqualTo(FocusResponseDto.EndOutcome.ABANDONED);
+            assertThat(result.startedAt()).isEqualTo(LocalDateTime.of(2026, 8, 1, 10, 0));
+            assertThat(result.endedAt()).isNull();
+            assertThat(result.durationSec()).isNull();
+            assertThat(result.durationText()).isNull();
+            assertThat(abandoned.getEndedAt()).isNull();
+            assertThat(library.getReadingStatus()).isNotEqualTo(ReadingStatus.FINISHED);
+            verify(focusRepository, never()).saveAllAndFlush(any());
+            verifyNoInteractions(eventPublisher, timelineCommandService);
+        }
+
+        @Test
+        @DisplayName("12시간이 지났어도 진행 중이면 정상 종료한다")
+        void completesExpiredInProgressFocus() {
+            Focus active = activeFocus(LocalDateTime.of(2026, 8, 1, 0, 0));
+            stubOwnedAndGeneratedIds(active);
+
+            FocusResponseDto.FocusEnd result = serviceAt(LocalDateTime.of(2026, 8, 1, 13, 0))
+                    .endFocus(user.getId(), new FocusRequestDto.FocusEnd(active.getId(), null, false, null));
+
+            assertThat(result.outcome()).isEqualTo(FocusResponseDto.EndOutcome.COMPLETED);
+            assertThat(result.durationSec()).isEqualTo(13 * 3_600);
         }
 
         @Test

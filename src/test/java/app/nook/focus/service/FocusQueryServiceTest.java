@@ -19,6 +19,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageRequest;
@@ -28,6 +30,7 @@ import org.springframework.data.domain.SliceImpl;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 
@@ -131,6 +134,41 @@ class FocusQueryServiceTest {
             assertThat(result.items()).isEmpty();
             assertThat(result.hasNext()).isFalse();
             assertThat(result.nextCursor()).isNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("진행 중 포커스 조회")
+    class GetActiveFocus {
+
+        @Test
+        @DisplayName("진행 중 포커스가 없으면 activeFocus를 null로 감싸 반환한다")
+        void 없으면_null() {
+            given(focusRepository.findInProgressByUserId(user.getId())).willReturn(List.of());
+
+            assertThat(focusQueryService.getActiveFocus(user))
+                    .isEqualTo(new FocusResponseDto.ActiveFocusResponse(null));
+        }
+
+        @ParameterizedTest(name = "시작 {0} → 경과 {1}초, 만료 {2}")
+        @CsvSource({
+                "2026-03-22T00:00:01, 43199, false",
+                "2026-03-22T00:00:00, 43200, true",
+                "2026-03-21T00:00:00, 129600, true",
+                "2026-03-22T12:00:05, 0, false"
+        })
+        @DisplayName("서버 시각 기준 경과 시간과 12시간 만료 여부를 계산한다")
+        void 경과시간과_만료여부(LocalDateTime startedAt, long elapsedSec, boolean expired) {
+            Focus active = Focus.builder().library(library).startedAt(startedAt).durationSec(0).build();
+            given(focusRepository.findInProgressByUserId(user.getId())).willReturn(List.of(active));
+
+            FocusResponseDto.ActiveFocus result = focusQueryService.getActiveFocus(user).activeFocus();
+
+            assertThat(result.bookId()).isEqualTo(library.getBook().getId());
+            assertThat(result.bookTitle()).isEqualTo(library.getBook().getTitle());
+            assertThat(result.startedAt()).isEqualTo(startedAt);
+            assertThat(result.elapsedSec()).isEqualTo(elapsedSec);
+            assertThat(result.expired()).isEqualTo(expired);
         }
     }
 

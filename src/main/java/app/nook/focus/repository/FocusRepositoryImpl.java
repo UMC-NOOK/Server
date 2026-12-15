@@ -45,7 +45,8 @@ public class FocusRepositoryImpl implements FocusRepositoryCustom {
         BooleanBuilder builder = new BooleanBuilder()
                 .and(focus.library.user.id.eq(userId))
                 .and(focus.focusDate.goe(startDate))
-                .and(focus.focusDate.lt(endDate));
+                .and(focus.focusDate.lt(endDate))
+                .and(focus.abandonedAt.isNull());
 
         NumberExpression<Long> totalSecExpr = focus.durationSec.sum().longValue();
 
@@ -92,7 +93,8 @@ public class FocusRepositoryImpl implements FocusRepositoryCustom {
         BooleanBuilder builder = new BooleanBuilder()
                 .and(focus.library.user.id.eq(userId))
                 .and(focus.focusDate.goe(startDate))
-                .and(focus.focusDate.lt(endDate));
+                .and(focus.focusDate.lt(endDate))
+                .and(focus.abandonedAt.isNull());
 
         NumberExpression<Long> totalSecExpr = focus.durationSec.sum().longValue();
 
@@ -142,7 +144,8 @@ public class FocusRepositoryImpl implements FocusRepositoryCustom {
     ) {
         BooleanBuilder builder = new BooleanBuilder()
                 .and(focus.library.user.eq(user))
-                .and(focus.focusDate.eq(focusDate));
+                .and(focus.focusDate.eq(focusDate))
+                .and(focus.abandonedAt.isNull());
 
         if (cursor != null) {
             builder.and(focus.id.lt(cursor));
@@ -207,6 +210,7 @@ public class FocusRepositoryImpl implements FocusRepositoryCustom {
                 .join(library.book, book).fetchJoin()
                 .where(
                         library.user.eq(user),
+                        focus.abandonedAt.isNull(),
                         JPAExpressions
                                 .selectOne()
                                 .from(newerFocus)
@@ -214,6 +218,7 @@ public class FocusRepositoryImpl implements FocusRepositoryCustom {
                                 .where(
                                         newerLibrary.user.eq(user),
                                         newerLibrary.book.id.eq(book.id),
+                                        newerFocus.abandonedAt.isNull(),
                                         newerFocus.startedAt.gt(focus.startedAt)
                                                 .or(newerFocus.startedAt.eq(focus.startedAt)
                                                         .and(newerFocus.id.gt(focus.id)))
