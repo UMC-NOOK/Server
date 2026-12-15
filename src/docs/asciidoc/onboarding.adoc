@@ -37,7 +37,7 @@ include::{snippets}/onboarding-controller-test/독서목표_조회_성공/respon
 === 독서 목표 수정
 사용자의 독서 목표를 수정합니다.
  +
-`goal`은 1 이상 300 이하의 정수만 허용합니다.
+`goal`은 1 이상 9999 이하의 정수만 허용합니다.
 
 include::{snippets}/onboarding-controller-test/독서목표_수정_성공/http-request.adoc[]
 include::{snippets}/onboarding-controller-test/독서목표_수정_성공/request-fields.adoc[]
@@ -47,6 +47,7 @@ include::{snippets}/onboarding-controller-test/독서목표_수정_성공/respon
 ==== 목표값 오류 및 인증 실패
 
 include::{snippets}/onboarding-controller-test/독서목표_수정_실패_goal0/http-response.adoc[]
+include::{snippets}/onboarding-controller-test/독서목표_수정_실패_goal범위초과/http-response.adoc[]
 include::{snippets}/common-error-response/validation/response-fields.adoc[]
 include::{snippets}/onboarding-controller-test/인증없음_goal_get_401/http-response.adoc[]
 include::{snippets}/onboarding-controller-test/인증없음_goal_patch_401/http-response.adoc[]
