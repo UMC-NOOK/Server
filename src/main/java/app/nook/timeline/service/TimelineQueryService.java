@@ -54,7 +54,7 @@ public class TimelineQueryService {
                         library.getStartedAt(),
                         library.getEndedAt(),
                         library.getFocusSec(),
-                        focusRepository.countByLibrary(library),
+                        focusRepository.countByLibraryAndAbandonedAtIsNull(library),
                         library.getPage()
                 );
 
