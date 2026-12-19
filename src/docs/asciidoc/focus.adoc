@@ -2,6 +2,8 @@
 
 POST /api/v1/focuses/start는 ``bookId``만 받습니다. HTTP 상태는 200이고, 응답 본문의 코드는 ``SUCCESS-201``입니다.
 
+응답의 ``runSessionId``는 이 포커스를 진행할 수 있는 현재 권한입니다. 일시정지와 종료 요청에 함께 보내며, 다른 탭이나 기기에서 이어서 읽으면 무효가 됩니다. 로그인 인증을 대신하지 않습니다.
+
 include::{snippets}/focus-controller-test/포커스_시작_성공/http-request.adoc[]
 include::{snippets}/focus-controller-test/포커스_시작_성공/request-fields.adoc[]
 include::{snippets}/focus-controller-test/포커스_시작_성공/http-response.adoc[]
@@ -17,11 +19,61 @@ include::{snippets}/focus-controller-test/포커스_시작_실패_이미_진행�
 include::{snippets}/focus-controller-test/포커스_시작_실패_이미_진행중/http-response.adoc[]
 include::{snippets}/focus-controller-test/포커스_시작_실패_이미_진행중/response-fields.adoc[]
 
+=== 포커스 이어서 읽기
+
+``POST /api/v1/focuses/resume``은 진행 중인 포커스를 현재 탭이나 기기에서 이어서 진행합니다. 새 ``runSessionId``를 발급하고 이전 값은 바로 무효로 만듭니다.
+포커스 ID와 시작 시각, 독서 시간은 유지하며, 일시정지 중이었으면 정지한 시간을 독서 시간에서 빼고 재개합니다.
+
+include::{snippets}/focus-controller-test/포커스_이어서_읽기_성공/http-request.adoc[]
+include::{snippets}/focus-controller-test/포커스_이어서_읽기_성공/request-fields.adoc[]
+include::{snippets}/focus-controller-test/포커스_이어서_읽기_성공/http-response.adoc[]
+include::{snippets}/focus-controller-test/포커스_이어서_읽기_성공/response-fields.adoc[]
+
+==== 이어서 읽을 수 없는 경우
+
+``expectedVersion``이 현재 ``stateVersion``과 다르거나 이미 끝난 포커스면 HTTP 409(`FOCUS-007`), 시작 후 12시간이 지났으면 HTTP 409(`FOCUS-008`)를 반환합니다. 거절된 요청은 데이터를 바꾸지 않으므로 진행 중 포커스를 다시 조회한 뒤 선택을 받아야 합니다.
+
+include::{snippets}/focus-controller-test/포커스_이어서_읽기_실패_상태_변경/http-response.adoc[]
+
+=== 포커스 일시정지·재개
+
+``PATCH /api/v1/focuses/{focusId}/pause``는 ``isPaused``가 ``true``면 일시정지하고 ``false``면 재개합니다. 정지한 시간은 독서 시간에서 빠집니다.
+이미 요청한 상태면 아무것도 바꾸지 않고 HTTP 200을 반환합니다. 12시간이 지났어도 현재 진행 중인 탭이나 기기의 요청은 허용합니다.
+
+include::{snippets}/focus-controller-test/포커스_일시정지_성공/http-request.adoc[]
+include::{snippets}/focus-controller-test/포커스_일시정지_성공/path-parameters.adoc[]
+include::{snippets}/focus-controller-test/포커스_일시정지_성공/request-fields.adoc[]
+include::{snippets}/focus-controller-test/포커스_일시정지_성공/http-response.adoc[]
+include::{snippets}/focus-controller-test/포커스_일시정지_성공/response-fields.adoc[]
+
+==== 진행 권한이 없는 경우
+
+``runSessionId``가 현재 값이 아니면 HTTP 409(`FOCUS-006`), ``expectedVersion``이 다르거나 이미 끝난 포커스면 HTTP 409(`FOCUS-007`)를 반환합니다.
+
+include::{snippets}/focus-controller-test/포커스_일시정지_실패_진행_기기_변경/http-response.adoc[]
+
 === 포커스 종료
 
 ``page``는 선택 입력이며, 응답에서 현재 페이지가 없으면 ``null``입니다. POST /api/v1/focuses/end는 자정을 넘겨 일별 Focus 행으로 분할 저장되더라도, 종료를 요청한 원본 Focus ID를 기준으로 전체 종료 작업을 하나의 객체로 반환합니다. 응답의 시작 시각, 종료 시각, 집중 시간은 전체 작업의 값이며, 페이지·독서 상태는 작업 완료 후 최종 서재의 값입니다. ``totalFocusSec``은 이 사용자가 선택한 책에 대해 누적한 전체 포커스 시간(초)입니다.
 
-``durationSec``은 선택 입력으로, 종료 시트가 열려 멈춘 클라이언트 타이머 기준 집중 시간(초)입니다. 전달하면 서버는 ``0 ≤ durationSec ≤ 서버 계산 경과 시간``으로 보정한 뒤 ``startedAt + durationSec``을 종료 시각으로 저장하고, 자정 분할도 이 종료 시각 기준으로 합니다. 전달하지 않으면 요청 시점의 서버 시각을 종료 시각으로 사용합니다. 전달한 경우 응답의 `endedAt`·``durationSec``도 보정된 값입니다.
+독서 시간은 서버가 일시정지한 시간을 빼고 계산합니다. ``시작 시각 + 독서 시간``을 종료 시각으로 저장하고, 자정 분할도 이 종료 시각 기준으로 합니다.
+
+[cols="1,2,2"]
+|===
+|`mode` |용도와 필수 값 |거절하는 경우
+
+|`CURRENT_RUN`
+|진행 화면에서 종료합니다. `runSessionId`, `expectedVersion`, ``isFinished``가 필요합니다. 12시간이 지났어도 정상 종료합니다.
+|진행 권한이 바뀌었으면 ``FOCUS-006``, 상태 버전이 다르면 ``FOCUS-007``입니다.
+
+|`RECOVERY`
+|진행 중 포커스 안내창에서 종료합니다. ``expectedVersion``이 필요합니다. ``page``와 ``isFinished``는 무시하고 서재의 기존 페이지와 완독 상태를 유지합니다.
+|상태 버전이 다르면 ``FOCUS-007``, 12시간이 지났으면 ``FOCUS-008``입니다.
+
+|없음
+|구 클라이언트용입니다. ``isFinished``가 필요합니다. ``durationSec``을 보내면 ``0 ≤ durationSec ≤ 서버 경과 시간``으로 보정해 독서 시간으로 쓰고, 보내지 않으면 요청 시각에 종료합니다.
+|한 번이라도 이어서 읽거나 일시정지한 포커스면 ``FOCUS-006``입니다.
+|===
 
 include::{snippets}/focus-controller-test/포커스_종료_성공/http-request.adoc[]
 include::{snippets}/focus-controller-test/포커스_종료_성공/request-fields.adoc[]
@@ -30,14 +82,14 @@ include::{snippets}/focus-controller-test/포커스_종료_성공/response-field
 
 ==== 이미 종료되거나 비정상 종료된 포커스
 
-본인의 포커스이면 이미 종료됐거나 비정상 종료됐어도 HTTP 200을 반환하고 ``outcome``으로 결과를 구분합니다. 없거나 다른 사용자의 포커스는 기존처럼 HTTP 404(`FOCUS-002`), 요청 값이 잘못되면 HTTP 400(`COMMON-002`)을 반환합니다. `ALREADY_ENDED`, ``ABANDONED``는 요청의 `page`, `isFinished`, ``durationSec``을 반영하지 않으며 데이터를 바꾸지 않습니다.
+본인의 포커스이면 이미 종료됐거나 비정상 종료됐어도 HTTP 200을 반환하고 ``outcome``으로 결과를 구분합니다. 없거나 다른 사용자의 포커스는 기존처럼 HTTP 404(`FOCUS-002`), 요청 값이 잘못되면 HTTP 400(`COMMON-002`)을 반환합니다. `ALREADY_ENDED`, ``ABANDONED``는 진행 권한과 상태 버전을 확인하지 않고, 요청의 `page`, `isFinished`, ``durationSec``도 반영하지 않으며 데이터를 바꾸지 않습니다.
 
 [cols="1,3"]
 |===
 |`outcome` |응답
 
 |`COMPLETED`
-|이번 요청으로 종료했습니다. 12시간이 지났어도 진행 중이면 정상 종료합니다.
+|이번 요청으로 종료했습니다.
 
 |`ALREADY_ENDED`
 |이미 종료된 포커스입니다. 시작·종료 시각과 집중 시간은 같은 세션 전체의 값이고, 페이지·누적 시간·독서 상태는 현재 서재의 값입니다.
@@ -53,6 +105,8 @@ include::{snippets}/focus-controller-test/포커스_종료_비정상_종료됨/h
 
 ``GET /api/v1/focuses/active``는 로그인 사용자의 진행 중인 포커스를 조회합니다. 조회는 데이터를 바꾸지 않습니다.
 진행 중인 포커스가 없으면 ``result.activeFocus``가 ``null``입니다. ``expired``가 ``true``여도 종료된 것은 아니며, 다음 시작 요청 때 비정상 종료됩니다.
+
+선택 요청 헤더 ``X-Focus-Run-Session-Id``에 가지고 있는 ``runSessionId``를 보내면, 현재 진행 권한과 같은지 ``canContinue``로 알려줍니다. 헤더가 없거나 값이 다르면 오류 없이 ``false``입니다. 현재 ``runSessionId``는 응답에 포함하지 않습니다.
 
 include::{snippets}/focus-controller-test/진행중_포커스_조회_성공/http-request.adoc[]
 include::{snippets}/focus-controller-test/진행중_포커스_조회_성공/http-response.adoc[]
