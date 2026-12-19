@@ -4,18 +4,23 @@ import app.nook.focus.domain.Focus;
 import app.nook.focus.dto.FocusResponseDto;
 import app.nook.library.util.FocusTimeUtil;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 
 public class FocusConverter {
 
-    public static FocusResponseDto.FocusStart toFocusStartResponse(Focus focus) {
-        return new FocusResponseDto.FocusStart(
+    public static FocusResponseDto.FocusRun toFocusRun(Focus focus, LocalDateTime now) {
+        return new FocusResponseDto.FocusRun(
                 focus.getId(),
                 focus.getLibrary().getBook().getId(),
                 focus.getLibrary().getBook().getTitle(),
                 focus.getLibrary().getBook().getAuthor(),
-                focus.getStartedAt()
+                focus.getStartedAt(),
+                focus.elapsedSecondsAt(now),
+                focus.isExpiredAt(now),
+                focus.readingSecondsAt(now),
+                focus.isPaused(),
+                focus.getStateVersion(),
+                focus.getRunSessionId()
         );
     }
 
@@ -40,15 +45,24 @@ public class FocusConverter {
         );
     }
 
-    public static FocusResponseDto.ActiveFocus toActiveFocus(Focus focus, LocalDateTime now) {
+    public static FocusResponseDto.ActiveFocus toActiveFocus(
+            Focus focus,
+            LocalDateTime now,
+            String runSessionId
+    ) {
         return new FocusResponseDto.ActiveFocus(
                 focus.getId(),
                 focus.getLibrary().getBook().getId(),
                 focus.getLibrary().getBook().getTitle(),
                 focus.getLibrary().getBook().getAuthor(),
                 focus.getStartedAt(),
-                Math.max(0L, Duration.between(focus.getStartedAt(), now).getSeconds()),
-                focus.isExpiredAt(now)
+                focus.elapsedSecondsAt(now),
+                focus.isExpiredAt(now),
+                focus.readingSecondsAt(now),
+                focus.isPaused(),
+                focus.getStateVersion(),
+                focus.getRunSessionId() != null
+                        && focus.getRunSessionId().toString().equalsIgnoreCase(runSessionId)
         );
     }
 

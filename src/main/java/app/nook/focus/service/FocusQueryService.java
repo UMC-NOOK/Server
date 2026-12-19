@@ -61,12 +61,12 @@ public class FocusQueryService {
         return CursorResponse.of(items, nextCursor, slice.hasNext());
     }
 
-    public FocusResponseDto.ActiveFocusResponse getActiveFocus(User user) {
+    public FocusResponseDto.ActiveFocusResponse getActiveFocus(User user, String runSessionId) {
         LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
         return new FocusResponseDto.ActiveFocusResponse(
                 focusRepository.findInProgressByUserId(user.getId()).stream()
                         .findFirst()
-                        .map(focus -> FocusConverter.toActiveFocus(focus, now))
+                        .map(focus -> FocusConverter.toActiveFocus(focus, now, runSessionId))
                         .orElse(null)
         );
     }

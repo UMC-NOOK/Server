@@ -68,6 +68,20 @@ public class Focus extends BaseEntity {
     @Column(name = "abandoned_at")
     private LocalDateTime abandonedAt;
 
+    // 현재 진행 권한. 자정 분할 행을 묶는 sessionId와는 별개이며, 아래 네 값은 진행 중일 때만 의미가 있다.
+    @Column(name = "run_session_id")
+    private UUID runSessionId;
+
+    @Column(name = "state_version", nullable = false)
+    private Integer stateVersion = 1;
+
+    @Column(name = "paused_at")
+    private LocalDateTime pausedAt;
+
+    // 이미 끝난 일시정지의 합계(초). 진행 중인 일시정지는 pausedAt으로 계산한다.
+    @Column(name = "paused_sec", nullable = false)
+    private Integer pausedSec = 0;
+
     @Builder
     public Focus(
             LocalDateTime startedAt,
@@ -119,5 +133,48 @@ public class Focus extends BaseEntity {
 
     public void abandon(LocalDateTime abandonedAt) {
         this.abandonedAt = abandonedAt;
+    }
+
+    public void issueRunSession() {
+        this.runSessionId = UUID.randomUUID();
+    }
+
+    public void resume(LocalDateTime now) {
+        closePause(now);
+        issueRunSession();
+        stateVersion++;
+    }
+
+    public void changePause(boolean paused, LocalDateTime now) {
+        if (paused == isPaused()) {
+            return;
+        }
+        if (paused) {
+            pausedAt = now;
+        } else {
+            closePause(now);
+        }
+        stateVersion++;
+    }
+
+    public boolean isPaused() {
+        return pausedAt != null;
+    }
+
+    public long elapsedSecondsAt(LocalDateTime now) {
+        return Math.max(0L, Duration.between(startedAt, now).getSeconds());
+    }
+
+    public long readingSecondsAt(LocalDateTime now) {
+        LocalDateTime measuredUntil = isPaused() && pausedAt.isBefore(now) ? pausedAt : now;
+        return Math.max(0L, elapsedSecondsAt(measuredUntil) - pausedSec);
+    }
+
+    private void closePause(LocalDateTime now) {
+        if (!isPaused()) {
+            return;
+        }
+        pausedSec += Math.toIntExact(Math.max(0L, Duration.between(pausedAt, now).getSeconds()));
+        pausedAt = null;
     }
 }

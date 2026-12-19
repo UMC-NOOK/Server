@@ -104,7 +104,8 @@ public class WebSecurityConfig {
         config.addExposedHeader("X-Trace-Id");
         config.setAllowedHeaders(List.of(
                 "Content-Type",
-                "Authorization"
+                "Authorization",
+                "X-Focus-Run-Session-Id"
         ));
         config.setAllowedMethods(List.of(
                 "GET",

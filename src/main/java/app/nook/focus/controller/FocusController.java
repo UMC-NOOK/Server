@@ -31,11 +31,28 @@ public class FocusController {
     private final FocusQueryService focusQueryService;
 
     @PostMapping("/start")
-    public ApiResponse<FocusResponseDto.FocusStart> startFocus(
+    public ApiResponse<FocusResponseDto.FocusRun> startFocus(
             @CurrentUser User user,
             @RequestBody @Valid FocusRequestDto.FocusStart request
     ) {
         return ApiResponse.onSuccess(focusService.startFocus(user, request), SuccessCode.CREATED);
+    }
+
+    @PostMapping("/resume")
+    public ApiResponse<FocusResponseDto.FocusRun> resumeFocus(
+            @CurrentUser User user,
+            @RequestBody @Valid FocusRequestDto.FocusResume request
+    ) {
+        return ApiResponse.onSuccess(focusService.resumeFocus(user.getId(), request), SuccessCode.OK);
+    }
+
+    @PatchMapping("/{focusId}/pause")
+    public ApiResponse<FocusResponseDto.FocusRun> changePause(
+            @CurrentUser User user,
+            @PathVariable @Positive Long focusId,
+            @RequestBody @Valid FocusRequestDto.FocusPause request
+    ) {
+        return ApiResponse.onSuccess(focusService.changePause(user.getId(), focusId, request), SuccessCode.OK);
     }
 
     @PostMapping("/end")
@@ -56,8 +73,11 @@ public class FocusController {
     }
 
     @GetMapping("/active")
-    public ApiResponse<FocusResponseDto.ActiveFocusResponse> getActiveFocus(@CurrentUser User user) {
-        return ApiResponse.onSuccess(focusQueryService.getActiveFocus(user), SuccessCode.OK);
+    public ApiResponse<FocusResponseDto.ActiveFocusResponse> getActiveFocus(
+            @CurrentUser User user,
+            @RequestHeader(name = "X-Focus-Run-Session-Id", required = false) String runSessionId
+    ) {
+        return ApiResponse.onSuccess(focusQueryService.getActiveFocus(user, runSessionId), SuccessCode.OK);
     }
 
     @GetMapping("/recent")

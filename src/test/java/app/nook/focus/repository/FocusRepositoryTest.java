@@ -92,6 +92,29 @@ public class FocusRepositoryTest extends AbstractPostgresContainerTests {
     }
 
     @Test
+    @DisplayName("배포 전에 시작한 포커스처럼 진행 상태 없이 넣은 행은 버전 1, 정지 0초가 된다")
+    void runState_기본값과_음수제약() {
+        Library library = persistLibrary("run-state");
+        em.flush();
+        String insert = "INSERT INTO focuses (library_id, session_id, started_at, duration_sec%s) "
+                + "VALUES (:library, gen_random_uuid(), TIMESTAMP '2026-03-22 14:00:00', 0%s)";
+        em.getEntityManager().createNativeQuery(insert.formatted("", ""))
+                .setParameter("library", library.getId()).executeUpdate();
+
+        assertThat(focusRepository.findInProgressByUserId(library.getUser().getId())).singleElement()
+                .satisfies(focus -> {
+                    assertThat(focus.getRunSessionId()).isNull();
+                    assertThat(focus.getStateVersion()).isEqualTo(1);
+                    assertThat(focus.getPausedAt()).isNull();
+                    assertThat(focus.getPausedSec()).isZero();
+                });
+        assertThatThrownBy(() -> em.getEntityManager()
+                .createNativeQuery(insert.formatted(", paused_sec", ", -1"))
+                .setParameter("library", library.getId()).executeUpdate())
+                .hasStackTraceContaining("ck_focuses_paused_sec_non_negative");
+    }
+
+    @Test
     @DisplayName("통계·날짜별·최근 책·횟수 조회는 비정상 종료 포커스를 제외한다")
     void 비정상종료_조회제외() {
         // given

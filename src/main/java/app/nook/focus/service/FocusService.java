@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -46,12 +47,12 @@ public class FocusService {
     private final Clock clock;
     private final FocusCompletionSegmenter focusCompletionSegmenter;
 
-    public FocusResponseDto.FocusStart startFocus(User user, FocusRequestDto.FocusStart request) {
+    public FocusResponseDto.FocusRun startFocus(User user, FocusRequestDto.FocusStart request) {
         // 포커스가 없는 최초 시작도 사용자 단위로 직렬화한다.
         userRepository.findByIdForUpdate(user.getId())
                 .orElseThrow(() -> new CustomException(AuthErrorCode.USER_NOT_FOUND));
 
-        LocalDateTime startedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
+        LocalDateTime startedAt = now();
 
         // 1. 진행 중인 포커스가 12시간 미만이면 거절하고, 이상이면 기록 없이 닫는다
         List<Long> inProgressIds = focusRepository.findInProgressIdsByUserId(user.getId());
@@ -69,6 +70,7 @@ public class FocusService {
                 .endedAt(null)
                 .durationSec(0)
                 .build();
+        focus.issueRunSession();
 
         Focus savedFocus = focusRepository.save(focus);
 
@@ -77,7 +79,7 @@ public class FocusService {
             timelineCommandService.appendStatusChanged(library, startedAt);
         }
 
-        return FocusConverter.toFocusStartResponse(savedFocus);
+        return FocusConverter.toFocusRun(savedFocus, startedAt);
     }
 
     private void abandonIfExpired(Long userId, Long focusId, LocalDateTime now) {
@@ -92,6 +94,29 @@ public class FocusService {
         focus.abandon(now);
         eventPublisher.publishEvent(LibraryCacheInvalidateEvent.monthly(
                 userId, Set.of(YearMonth.from(focus.getStartedAt()))));
+    }
+
+    public FocusResponseDto.FocusRun resumeFocus(Long userId, FocusRequestDto.FocusResume request) {
+        Focus focus = getOwnedFocusForUpdate(userId, request.focusId());
+        LocalDateTime now = now();
+        validateInProgress(focus);
+        validateVersion(focus, request.expectedVersion());
+        validateNotExpired(focus, now);
+
+        focus.resume(now);
+        return FocusConverter.toFocusRun(focus, now);
+    }
+
+    // 종료 시트를 열어야 종료할 수 있으므로 12시간이 지났어도 현재 진행 기기에는 허용한다.
+    public FocusResponseDto.FocusRun changePause(Long userId, Long focusId, FocusRequestDto.FocusPause request) {
+        Focus focus = getOwnedFocusForUpdate(userId, focusId);
+        LocalDateTime now = now();
+        validateInProgress(focus);
+        validateRunSession(focus, request.runSessionId());
+        validateVersion(focus, request.expectedVersion());
+
+        focus.changePause(request.isPaused(), now);
+        return FocusConverter.toFocusRun(focus, now);
     }
 
     public void deleteFocus(Long userId, Long focusId) {
@@ -143,7 +168,15 @@ public class FocusService {
             );
         }
 
-        LocalDateTime endedAt = resolveEndedAt(focus.getStartedAt(), request.durationSec());
+        LocalDateTime now = now();
+        validateEndPermission(focus, request, now);
+
+        // 안내창의 [여기서 종료]는 페이지와 완독을 입력받지 않으므로 서재의 기존 값을 유지한다.
+        boolean recovery = request.mode() == FocusRequestDto.EndMode.RECOVERY;
+        Integer page = recovery ? null : request.page();
+        boolean finished = !recovery && Boolean.TRUE.equals(request.isFinished());
+
+        LocalDateTime endedAt = resolveEndedAt(focus, request, now);
         List<FocusCompletionSegmenter.CompletedFocusSegment> segments =
                 focusCompletionSegmenter.split(focus.getStartedAt(), endedAt);
         if (segments.isEmpty()) {
@@ -169,7 +202,7 @@ public class FocusService {
         List<Focus> completedFocuses = new ArrayList<>(segments.size());
         for (int index = 0; index < segments.size(); index++) {
             FocusCompletionSegmenter.CompletedFocusSegment segment = segments.get(index);
-            Integer endPage = index == segments.size() - 1 ? request.page() : null;
+            Integer endPage = index == segments.size() - 1 ? page : null;
             if (index == 0) {
                 focus.completeSegment(segment.startedAt(), segment.endedAt(), endPage);
                 completedFocuses.add(focus);
@@ -186,12 +219,12 @@ public class FocusService {
         }
 
         library.recordFocus(totalDurationSec);
-        if (request.page() != null) {
-            library.recordPage(request.page());
+        if (page != null) {
+            library.recordPage(page);
         }
 
         ReadingStatus beforeStatus = library.getReadingStatus();
-        if (Boolean.TRUE.equals(request.isFinished())) {
+        if (finished) {
             library.updateStatus(ReadingStatus.FINISHED, normalizedEndedAt.toLocalDate());
         } else if (library.getReadingStatus() == ReadingStatus.BEFORE) {
             library.updateStatus(ReadingStatus.READING, normalizedEndedAt.toLocalDate());
@@ -211,7 +244,7 @@ public class FocusService {
                 .map(Focus::getId)
                 .toList()));
 
-        eventPublisher.publishEvent(Boolean.TRUE.equals(request.isFinished())
+        eventPublisher.publishEvent(finished
                 ? LibraryCacheInvalidateEvent.monthlyAndOnboardingGoal(userId, affectedYearMonths)
                 : LibraryCacheInvalidateEvent.monthly(userId, affectedYearMonths));
 
@@ -224,14 +257,62 @@ public class FocusService {
         );
     }
 
-    // 종료 시트가 열린 동안 멈춘 클라이언트 타이머 값을 [0, 서버 경과 시간]으로 보정해 종료 시각을 정한다
-    private LocalDateTime resolveEndedAt(LocalDateTime startedAt, Integer durationSec) {
-        LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
-        if (durationSec == null) {
+    private void validateEndPermission(Focus focus, FocusRequestDto.FocusEnd request, LocalDateTime now) {
+        if (request.mode() == null) {
+            // 구 클라이언트는 진행 권한을 모르므로 이어 읽거나 일시정지한 적 없는 포커스만 종료할 수 있다.
+            if (focus.getStateVersion() != 1) {
+                throw new CustomException(FocusErrorCode.FOCUS_RUN_REPLACED);
+            }
+            return;
+        }
+        if (request.mode() == FocusRequestDto.EndMode.CURRENT_RUN) {
+            validateRunSession(focus, request.runSessionId());
+        }
+        validateVersion(focus, request.expectedVersion());
+        if (request.mode() == FocusRequestDto.EndMode.RECOVERY) {
+            validateNotExpired(focus, now);
+        }
+    }
+
+    private void validateInProgress(Focus focus) {
+        if (!focus.isInProgress()) {
+            throw new CustomException(FocusErrorCode.FOCUS_STATE_CHANGED);
+        }
+    }
+
+    private void validateRunSession(Focus focus, UUID runSessionId) {
+        if (!runSessionId.equals(focus.getRunSessionId())) {
+            throw new CustomException(FocusErrorCode.FOCUS_RUN_REPLACED);
+        }
+    }
+
+    private void validateVersion(Focus focus, Integer expectedVersion) {
+        if (!focus.getStateVersion().equals(expectedVersion)) {
+            throw new CustomException(FocusErrorCode.FOCUS_STATE_CHANGED);
+        }
+    }
+
+    private void validateNotExpired(Focus focus, LocalDateTime now) {
+        if (focus.isExpiredAt(now)) {
+            throw new CustomException(FocusErrorCode.FOCUS_EXPIRED);
+        }
+    }
+
+    // 일시정지한 시간을 뺀 만큼 시작 시각부터 이어서 기록한다.
+    // 구 클라이언트는 서버에 일시정지를 알리지 않으므로 보낸 타이머 값을 [0, 서버 경과 시간]으로 보정해 쓴다.
+    private LocalDateTime resolveEndedAt(Focus focus, FocusRequestDto.FocusEnd request, LocalDateTime now) {
+        LocalDateTime startedAt = focus.getStartedAt().truncatedTo(ChronoUnit.SECONDS);
+        if (request.mode() != null) {
+            return startedAt.plusSeconds(focus.readingSecondsAt(now));
+        }
+        if (request.durationSec() == null) {
             return now;
         }
-        LocalDateTime normalizedStartedAt = startedAt.truncatedTo(ChronoUnit.SECONDS);
-        LocalDateTime requestedEndedAt = normalizedStartedAt.plusSeconds(durationSec);
+        LocalDateTime requestedEndedAt = startedAt.plusSeconds(request.durationSec());
         return requestedEndedAt.isBefore(now) ? requestedEndedAt : now;
+    }
+
+    private LocalDateTime now() {
+        return LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
     }
 }

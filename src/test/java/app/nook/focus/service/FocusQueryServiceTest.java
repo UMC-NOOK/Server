@@ -33,6 +33,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -146,8 +147,8 @@ class FocusQueryServiceTest {
         void 없으면_null() {
             given(focusRepository.findInProgressByUserId(user.getId())).willReturn(List.of());
 
-            assertThat(focusQueryService.getActiveFocus(user))
-                    .isEqualTo(new FocusResponseDto.ActiveFocusResponse(null));
+            assertThat(focusQueryService.getActiveFocus(user, null))
+                    .isEqualTo(new FocusResponseDto.ActiveFocusResponse(1, null));
         }
 
         @ParameterizedTest(name = "시작 {0} → 경과 {1}초, 만료 {2}")
@@ -162,13 +163,37 @@ class FocusQueryServiceTest {
             Focus active = Focus.builder().library(library).startedAt(startedAt).durationSec(0).build();
             given(focusRepository.findInProgressByUserId(user.getId())).willReturn(List.of(active));
 
-            FocusResponseDto.ActiveFocus result = focusQueryService.getActiveFocus(user).activeFocus();
+            FocusResponseDto.ActiveFocus result = focusQueryService.getActiveFocus(user, null).activeFocus();
 
             assertThat(result.bookId()).isEqualTo(library.getBook().getId());
             assertThat(result.bookTitle()).isEqualTo(library.getBook().getTitle());
             assertThat(result.startedAt()).isEqualTo(startedAt);
             assertThat(result.elapsedSec()).isEqualTo(elapsedSec);
             assertThat(result.expired()).isEqualTo(expired);
+            assertThat(result.readingElapsedSec()).isEqualTo(elapsedSec);
+            assertThat(result.canContinue()).isFalse();
+        }
+
+        @Test
+        @DisplayName("일시정지한 시간은 독서 시간에서 빼고, 현재 진행 권한을 보낸 요청만 계속할 수 있다")
+        void 일시정지와_진행권한() {
+            Focus active = Focus.builder().library(library)
+                    .startedAt(LocalDateTime.of(2026, 3, 22, 11, 0)).durationSec(0).build();
+            active.issueRunSession();
+            active.changePause(true, LocalDateTime.of(2026, 3, 22, 11, 20));
+            given(focusRepository.findInProgressByUserId(user.getId())).willReturn(List.of(active));
+
+            FocusResponseDto.ActiveFocus result = focusQueryService
+                    .getActiveFocus(user, active.getRunSessionId().toString()).activeFocus();
+
+            assertThat(result.elapsedSec()).isEqualTo(3600L);
+            assertThat(result.readingElapsedSec()).isEqualTo(1200L);
+            assertThat(result.isPaused()).isTrue();
+            assertThat(result.stateVersion()).isEqualTo(2);
+            assertThat(result.canContinue()).isTrue();
+            assertThat(focusQueryService.getActiveFocus(user, UUID.randomUUID().toString()).activeFocus().canContinue())
+                    .isFalse();
+            assertThat(focusQueryService.getActiveFocus(user, "not-a-uuid").activeFocus().canContinue()).isFalse();
         }
     }
 

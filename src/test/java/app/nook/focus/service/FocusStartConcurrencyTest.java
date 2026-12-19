@@ -36,11 +36,14 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -148,7 +151,7 @@ class FocusStartConcurrencyTest extends AbstractPostgresContainerTests {
                 ready.countDown();
                 assertTrue(start.await(5, TimeUnit.SECONDS), "동시 종료 신호를 받아야 한다");
                 return focusService.endFocus(user.getId(),
-                        new FocusRequestDto.FocusEnd(expired.getId(), null, false, null));
+                        new FocusRequestDto.FocusEnd(expired.getId(), null, false, null, null, null, null));
             });
             assertTrue(ready.await(5, TimeUnit.SECONDS), "두 작업자가 준비되어야 한다");
             start.countDown();
@@ -181,6 +184,86 @@ class FocusStartConcurrencyTest extends AbstractPostgresContainerTests {
                 .isEqualTo(FocusErrorCode.LIBRARY_NOT_FOUND);
         assertThat(focusRepository.findById(expired.getId())).get()
                 .satisfies(focus -> assertThat(focus.getAbandonedAt()).isNull());
+    }
+
+    @Test
+    void 두_기기에서_동시에_이어_읽으면_하나만_성공한다() throws Exception {
+        FocusResponseDto.FocusRun run = startFirstBook();
+        Callable<Object> resume = () -> focusService.resumeFocus(user.getId(), resumeOf(run));
+
+        List<Object> results = runTogether(resume, resume);
+
+        assertThat(results).containsOnlyOnce(FocusErrorCode.FOCUS_STATE_CHANGED);
+        FocusResponseDto.FocusRun winner = results.stream()
+                .filter(FocusResponseDto.FocusRun.class::isInstance)
+                .map(FocusResponseDto.FocusRun.class::cast)
+                .findFirst().orElseThrow();
+        assertThat(focusRepository.findById(run.focusId())).get().satisfies(focus -> {
+            assertThat(focus.getRunSessionId()).isEqualTo(winner.runSessionId());
+            assertThat(focus.getStateVersion()).isEqualTo(2);
+        });
+    }
+
+    @Test
+    void 이어_읽기와_원래_탭의_종료가_동시에_오면_먼저_처리된_쪽만_반영한다() throws Exception {
+        FocusResponseDto.FocusRun run = startFirstBook();
+
+        List<Object> results = runTogether(
+                () -> focusService.resumeFocus(user.getId(), resumeOf(run)),
+                () -> focusService.endFocus(user.getId(), endOf(run)));
+
+        Focus focus = focusRepository.findById(run.focusId()).orElseThrow();
+        if (results.get(0) instanceof FocusResponseDto.FocusRun) {
+            assertThat(results.get(1)).isEqualTo(FocusErrorCode.FOCUS_RUN_REPLACED);
+            assertThat(focus.isInProgress()).isTrue();
+        } else {
+            assertThat(results.get(0)).isEqualTo(FocusErrorCode.FOCUS_STATE_CHANGED);
+            assertThat(results.get(1)).isInstanceOf(FocusResponseDto.FocusEnd.class);
+            assertThat(focus.getEndedAt()).isNotNull();
+        }
+    }
+
+    @Test
+    void 일시정지와_종료가_동시에_오면_먼저_처리된_쪽만_반영한다() throws Exception {
+        FocusResponseDto.FocusRun run = startFirstBook();
+
+        List<Object> results = runTogether(
+                () -> focusService.changePause(user.getId(), run.focusId(),
+                        new FocusRequestDto.FocusPause(run.runSessionId(), run.stateVersion(), true)),
+                () -> focusService.endFocus(user.getId(), endOf(run)));
+
+        assertThat(results).containsOnlyOnce(FocusErrorCode.FOCUS_STATE_CHANGED);
+        Focus focus = focusRepository.findById(run.focusId()).orElseThrow();
+        assertThat(focus.isInProgress()).isEqualTo(results.get(0) instanceof FocusResponseDto.FocusRun);
+    }
+
+    private FocusResponseDto.FocusRun startFirstBook() {
+        return focusService.startFocus(user, new FocusRequestDto.FocusStart(firstBook.getId()));
+    }
+
+    private FocusRequestDto.FocusResume resumeOf(FocusResponseDto.FocusRun run) {
+        return new FocusRequestDto.FocusResume(run.focusId(), run.stateVersion());
+    }
+
+    private FocusRequestDto.FocusEnd endOf(FocusResponseDto.FocusRun run) {
+        return new FocusRequestDto.FocusEnd(run.focusId(), null, false, null,
+                FocusRequestDto.EndMode.CURRENT_RUN, run.runSessionId(), run.stateVersion());
+    }
+
+    // 두 작업을 같은 순간에 시작해 응답 또는 FocusErrorCode를 순서대로 돌려준다.
+    private List<Object> runTogether(Callable<Object> first, Callable<Object> second) throws Exception {
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        List<Future<Object>> futures = Stream.of(first, second)
+                .map(task -> executor.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    try {
+                        return task.call();
+                    } catch (CustomException exception) {
+                        return (Object) exception.getErrorCode();
+                    }
+                }))
+                .toList();
+        return List.of(futures.get(0).get(10, TimeUnit.SECONDS), futures.get(1).get(10, TimeUnit.SECONDS));
     }
 
     private Focus saveExpiredFocus() {
